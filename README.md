@@ -88,7 +88,9 @@ npm run build
 
 ## GitHub Pages
 
-Vite の `base` は `/42-lp-manager/` です。`.github/workflows/pages.yml` が `main` への push でビルドして Pages にデプロイします。リポジトリの Settings → Pages で **GitHub Actions** をソースにしてください。
+Vite の `base` は `/42-lp-manager/` です。公開サイト https://ymaxpeople.github.io/42-lp-manager/ は、現在 **`gh-pages` ブランチ** から配信しています（Settings → Pages のソースは **Deploy from a branch** / `gh-pages` / `/ (root)`）。`main` への push では自動デプロイしません。更新するときは `main` をビルドした成果物を `gh-pages` に載せてください。
+
+トークンに `workflow` スコープが付いたあとは、`docs/pages-workflow.example.yml` を `.github/workflows/pages.yml` に置いて GitHub Actions による Pages デプロイに切り替えられます。その場合は Settings → Pages のソースを **GitHub Actions** にします。
 
 ## 免責
 
