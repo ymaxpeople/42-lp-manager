@@ -22,9 +22,9 @@ npm run dev
 ```
 
 1. MetaMask などの EIP-1193 対応ウォレットで接続します。未登録なら chainId `421018` を追加します。
-2. **プール一覧**で Don't Panic のペアを見ます（検索・並び替え、薄いペアの表示切替）。
+2. **プール一覧**で Don't Panic のペアを見ます（検索・並び替え、薄いペアの表示切替）。TVL は USDT と 42 のリザーブから算出した目安で、画面上では必ず「※推定」と付けます。
 3. **マイ LP** で、接続中（または入力したアドレス）のウォレット保有 LP と、`congeladorErc20` にロック中の LP を分けて表示します。ロック中は解除できません。
-4. **流動性を追加**で既存ペアを選び、片方の数量を入れるともう片方をリザーブ比で計算します。送信前に確認ダイアログが出ます。承認は必要額だけです（無制限 approve はしません）。42 を含むペアは `addLiquidityETH` を使います。
+4. **流動性を追加**で既存ペアを選び、残高・MAX・25/50/75/100% で数量を入れます。片方を入れるともう片方をリザーブ比で計算します。ボタン文言は接続・承認・追加の状態に応じて変わります。送信前に確認ダイアログが出ます。承認は必要額だけです（無制限 approve はしません）。42 を含むペアは `addLiquidityETH` を使います。
 5. **流動性を解除**はウォレット内の LP だけが対象です。割合を指定し、可能なら `permit`、だめなら必要額の approve のあと `removeLiquidity` / `removeLiquidityETH` します。
 
 ## コントラクトアドレスと出典
@@ -39,6 +39,7 @@ npm run dev
 | 公式 TOWEL ラッパー | `0xD0f48123638BD243C3a0eE49D0D7BEb7404F9DE4` | verified（Towel.sol）。42 LP の片側ではありません |
 | 同名の別 TOWEL | `0xE8aCDEB154eb5a5b017a196aF72dd9388efeF18f` | 実装 unverified。公式としては扱いません |
 | ロッカー congeladorErc20 | `0x71B138382598fbC4b890d2D20A14f9DEdB1430e0` | EIP-1967 プロキシ、unverified |
+| USDT（TVL 推定の基準） | `0xC2684966e5c95B2bc636FB4a1f3Da9Ad23d94753` | このチェーンでは decimals 18。TVL は公式な評価額ではありません |
 
 スワップ手数料は 0.3%（verified な Pair / Library ソース）。init code hash は標準 Uniswap V2 とは異なり、`0xe6eaa289ae86570433ee16c8dbbe5a884879c83a48b016a35672c8d9223d3751` です。プロトコル手数料（`feeTo`）は調査時点で有効でした。
 
@@ -53,7 +54,7 @@ npm run dev
 ## テスト
 
 ```bash
-npm test          # 数量計算の unit test
+npm test          # 数量計算と TVL 推定の unit test
 npm run test:live # ライブ RPC の読み取り（送信なし）
 npm run test:fork # anvil フォーク上で addLiquidity / removeLiquidity を模擬（実チェーンへは送らない。Foundry の anvil が必要）。
                   # 実チェーンの 0xEeee deposit フックは anvil では再現できないため、フォーク試験は FISH/USDT など ERC-20 ペアで行います。

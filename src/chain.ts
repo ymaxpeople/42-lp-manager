@@ -20,6 +20,9 @@ export const ROUTER_ADDRESS = "0xBF07dFE35746894bAe373f63f4Bf2379F9BaFEc0" as co
 /** Router.WETH()。ネイティブ 42 の ERC-20 表現（Improbability / 42）。 */
 export const TOKEN_42_ADDRESS = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE" as const;
 
+/** ブリッジ USDT（decimals は on-chain で 18）。TVL 推定のアンカー。 */
+export const USDT_ADDRESS = "0xC2684966e5c95B2bc636FB4a1f3Da9Ad23d94753" as const;
+
 /** 公式 TOWEL ラッパー（Deep Thought Labs Towel.sol）。42 LP の片側ではない。 */
 export const TOWEL_ADDRESS = "0xD0f48123638BD243C3a0eE49D0D7BEb7404F9DE4" as const;
 

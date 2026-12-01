@@ -4,7 +4,7 @@ import { connect } from "node:net";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const OUT = process.env.SHOT_DIR ?? "/workspace/42-lp-manager-shots";
+const OUT = process.env.SHOT_DIR ?? "/workspace/42-lp-manager-shots/v2";
 const BASE = "/42-lp-manager/";
 const SAMPLE = "0xe1794313faaAeD9C5e038DF778224b3d8EDa96ed";
 
@@ -24,6 +24,44 @@ function waitPort(port: number, timeoutMs = 20_000) {
     tryOnce();
   });
 }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const MOCK_WALLET = `(addr) => {
+  const accounts = [addr];
+  const listeners = {};
+  window.ethereum = {
+    isMetaMask: true,
+    isConnected: () => true,
+    request: async ({ method }) => {
+      if (method === "eth_requestAccounts" || method === "eth_accounts") return accounts;
+      if (method === "eth_chainId" || method === "eth_chainId".toLowerCase()) return "0x66c9a";
+      if (method === "net_version") return "421018";
+      if (method === "wallet_switchEthereumChain" || method === "wallet_addEthereumChain") return null;
+      if (
+        method === "eth_sendTransaction" ||
+        method === "eth_sign" ||
+        method === "personal_sign" ||
+        method === "eth_signTypedData" ||
+        method === "eth_signTypedData_v3" ||
+        method === "eth_signTypedData_v4"
+      ) {
+        const err = new Error("User rejected the request.");
+        err.code = 4001;
+        throw err;
+      }
+      const err = new Error("mock wallet: " + method);
+      err.code = 4200;
+      throw err;
+    },
+    on: (ev, fn) => {
+      (listeners[ev] ||= []).push(fn);
+    },
+    removeListener: (ev, fn) => {
+      listeners[ev] = (listeners[ev] || []).filter((x) => x !== fn);
+    },
+  };
+}`;
 
 async function main() {
   await mkdir(OUT, { recursive: true });
@@ -48,43 +86,149 @@ async function main() {
     headless: true,
     args: ["--no-sandbox", "--disable-gpu", "--window-size=1440,1800"],
   });
+
   const page = await browser.newPage();
-  await page.setViewport({ width: 1440, height: 1800, deviceScaleFactor: 1 });
+  await page.evaluateOnNewDocument(new Function("addr", `return (${MOCK_WALLET})(addr)`), SAMPLE);
+  await page.setViewport({ width: 1440, height: 1200, deviceScaleFactor: 1 });
   await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForFunction(
-    () => /件のペアを取得しました/.test(document.body.innerText) || /失敗/.test(document.body.innerText),
+    () =>
+      document.querySelector('[data-app-ready="1"]') != null ||
+      /件のペアを取得しました/.test(document.body.innerText) ||
+      /失敗/.test(document.body.innerText),
     { timeout: 120_000 },
   );
-  await new Promise((r) => setTimeout(r, 400));
+  await sleep(500);
 
   await page.click('[data-tab="pools"]');
-  await new Promise((r) => setTimeout(r, 400));
-  await page.screenshot({ path: path.join(OUT, "02-pools.png"), fullPage: true });
+  await sleep(400);
+  await page.screenshot({ path: path.join(OUT, "01-pools.png"), fullPage: true });
 
+  await page.click('[data-tab="add"]');
+  await sleep(400);
+  await page.screenshot({ path: path.join(OUT, "02-add.png"), fullPage: false });
+
+  await page.click('[data-tab="remove"]');
+  await sleep(400);
+  await page.screenshot({ path: path.join(OUT, "03-remove.png"), fullPage: false });
+
+  // 未接続のまま参照アドレスでロック表示
   await page.click('[data-tab="mine"]');
   await page.waitForSelector("#inspect-addr");
   await page.click("#inspect-addr", { clickCount: 3 });
   await page.type("#inspect-addr", SAMPLE);
   await page.click('[data-act="inspect"]');
   await page.waitForFunction(
-    () => document.body.innerText.includes("バッチ詳細") || document.body.innerText.includes("失敗"),
+    () => {
+      const n = document.querySelector("[data-locked-count]")?.getAttribute("data-locked-count");
+      return (n && Number(n) > 0) || document.body.innerText.includes("バッチ詳細") || /失敗/.test(document.body.innerText);
+    },
     { timeout: 120_000 },
   );
-  await new Promise((r) => setTimeout(r, 600));
-  await page.screenshot({ path: path.join(OUT, "03-wallet-locked.png"), fullPage: true });
+  await sleep(600);
+  await page.screenshot({ path: path.join(OUT, "04-locked.png"), fullPage: false });
 
-  await page.click('[data-tab="add"]');
-  await new Promise((r) => setTimeout(r, 400));
-  await page.screenshot({ path: path.join(OUT, "04-add.png"), fullPage: true });
+  // スマホ幅：プール
+  await page.click('[data-tab="pools"]');
+  await sleep(300);
+  await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 });
+  await sleep(400);
+  await page.screenshot({ path: path.join(OUT, "05-mobile.png"), fullPage: false });
 
-  await page.click('[data-tab="remove"]');
-  await new Promise((r) => setTimeout(r, 400));
-  await page.screenshot({ path: path.join(OUT, "05-remove.png"), fullPage: true });
+  // モック接続（送信はしない）
+  await page.setViewport({ width: 1440, height: 1200, deviceScaleFactor: 1 });
+  await sleep(200);
+  const connectBtn = await page.$('[data-act="connect"]');
+  if (connectBtn) {
+    await connectBtn.click();
+    await page.waitForFunction(
+      `(() => {
+        const n = document.querySelector("[data-locked-count]")?.getAttribute("data-locked-count");
+        return (n && Number(n) > 0) || /失敗/.test(document.body.innerText);
+      })()`,
+      { timeout: 120_000 },
+    );
+    await sleep(800);
+    await page.click('[data-tab="mine"]');
+    await sleep(500);
+    const lock = await page.$("[data-locked-panel]");
+    if (lock) await page.evaluate(`document.querySelector("[data-locked-panel]")?.scrollIntoView({ block: "start" })`);
+    await sleep(200);
+    await page.screenshot({ path: path.join(OUT, "06-connected.png"), fullPage: false });
+
+    await page.click('[data-tab="add"]');
+    await sleep(400);
+    const add0 = await page.$("#add0");
+    if (add0) {
+      await add0.click({ clickCount: 3 });
+      await page.type("#add0", "0.01");
+      await sleep(600);
+    }
+    const clickStart = async () => {
+      await page.waitForFunction(
+        `(() => {
+          const b = document.querySelector('[data-act="start-add"]');
+          return Boolean(b) && !b.disabled && !/確認中/.test(b.textContent || "");
+        })()`,
+        { timeout: 20_000 },
+      );
+      await page.click('[data-act="start-add"]');
+      try {
+        await page.waitForSelector("[data-confirm]", { timeout: 15_000 });
+      } catch {
+        /* 残高不足などで開かない場合は呼び出し側でフォールバック */
+      }
+    };
+    await clickStart();
+    let modal = await page.$("[data-confirm]");
+    if (!modal) {
+      // 42 残高不足などのときは非 42 ペアで確認ダイアログだけ開く（送信しない）
+      await page.evaluate(`(() => {
+        const lp = window.__lp;
+        const non42 = lp.state.pools.find((p) => !p.is42Pair && !p.thin);
+        if (non42) {
+          lp.state.addPool = non42.address;
+          lp.state.add0 = "";
+          lp.state.add1 = "";
+        }
+      })()`);
+      await page.click('[data-tab="add"]');
+      await sleep(400);
+      const a0 = await page.$("#add0");
+      if (a0) {
+        await a0.click({ clickCount: 3 });
+        await page.type("#add0", "0.01");
+        await sleep(400);
+      }
+      await clickStart();
+      modal = await page.$("[data-confirm]");
+    }
+    if (modal) {
+      await page.screenshot({ path: path.join(OUT, "07-confirm.png"), fullPage: false });
+    } else {
+      await writeFile(path.join(OUT, "07-confirm.SKIPPED.txt"), "confirm dialog did not open (no send attempted)\n", "utf8");
+      const errText = await page.evaluate(`document.body.innerText.slice(0, 2000)`);
+      await writeFile(path.join(OUT, "07-confirm-debug.txt"), String(errText), "utf8");
+    }
+  } else {
+    await writeFile(path.join(OUT, "06-connected.SKIPPED.txt"), "connect button not found\n", "utf8");
+  }
 
   await browser.close();
+  const now = new Date();
+  const jst = new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(now);
   await writeFile(
     path.join(OUT, "README.txt"),
-    `Screenshots captured ${new Date().toISOString()}\nURL ${origin}\n`,
+    `Screenshots captured ${jst} JST\nURL ${origin}\nMock wallet ${SAMPLE} (eth_sendTransaction rejected; no chain send)\n`,
     "utf8",
   );
   console.log("saved shots to", OUT);
