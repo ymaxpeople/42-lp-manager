@@ -9,15 +9,18 @@ import {
 } from "viem";
 import { erc20Abi, pairAbi, routerAbi } from "./abi";
 import {
-  CHAIN_ID,
   GAS_LIMIT_HEADROOM,
   LP_NAME,
   MIN_GAS_RESERVE_WEI,
-  ROUTER_ADDRESS,
+  getActiveNetwork,
   isNative42,
 } from "./chain";
 import type { Pool } from "./data";
 import { amountMin, gasReserveWei, optimalAddAmounts, shareOfReserve } from "./math";
+
+function routerAddr() {
+  return getActiveNetwork().router;
+}
 
 export type AddPlan = {
   pool: Pool;
@@ -184,7 +187,7 @@ export async function readAllowance(
   client: PublicClient,
   token: Address,
   owner: Address,
-  spender: Address = ROUTER_ADDRESS,
+  spender: Address = routerAddr(),
 ): Promise<bigint> {
   return client.readContract({
     address: token,
@@ -206,7 +209,7 @@ export async function sendApprove(
     address: token,
     abi: erc20Abi,
     functionName: "approve",
-    args: [ROUTER_ADDRESS, amount],
+    args: [routerAddr(), amount],
   });
 }
 
@@ -219,7 +222,7 @@ export async function sendAdd(
     return wallet.writeContract({
       account,
       chain: wallet.chain,
-      address: ROUTER_ADDRESS,
+      address: routerAddr(),
       abi: routerAbi,
       functionName: "addLiquidityETH",
       args: [plan.token, plan.amountToken, plan.amountTokenMin, plan.amountEthMin, account, plan.deadline],
@@ -229,7 +232,7 @@ export async function sendAdd(
   return wallet.writeContract({
     account,
     chain: wallet.chain,
-    address: ROUTER_ADDRESS,
+    address: routerAddr(),
     abi: routerAbi,
     functionName: "addLiquidity",
     args: [
@@ -265,7 +268,7 @@ export async function trySignLpPermit(
       domain: {
         name: LP_NAME,
         version: "1",
-        chainId: CHAIN_ID,
+        chainId: getActiveNetwork().chainId,
         verifyingContract: pool.address,
       },
       types: {
@@ -280,7 +283,7 @@ export async function trySignLpPermit(
       primaryType: "Permit",
       message: {
         owner,
-        spender: ROUTER_ADDRESS,
+        spender: routerAddr(),
         value,
         deadline,
         nonce,
@@ -304,7 +307,7 @@ export async function sendRemove(
       return wallet.writeContract({
         account,
         chain: wallet.chain,
-        address: ROUTER_ADDRESS,
+        address: routerAddr(),
         abi: routerAbi,
         functionName: "removeLiquidityETHWithPermit",
         args: [
@@ -324,7 +327,7 @@ export async function sendRemove(
     return wallet.writeContract({
       account,
       chain: wallet.chain,
-      address: ROUTER_ADDRESS,
+      address: routerAddr(),
       abi: routerAbi,
       functionName: "removeLiquidityETH",
       args: [plan.token, plan.liquidity, plan.amountTokenMin, plan.amountEthMin, account, plan.deadline],
@@ -334,7 +337,7 @@ export async function sendRemove(
     return wallet.writeContract({
       account,
       chain: wallet.chain,
-      address: ROUTER_ADDRESS,
+      address: routerAddr(),
       abi: routerAbi,
       functionName: "removeLiquidityWithPermit",
       args: [
@@ -355,7 +358,7 @@ export async function sendRemove(
   return wallet.writeContract({
     account,
     chain: wallet.chain,
-    address: ROUTER_ADDRESS,
+    address: routerAddr(),
     abi: routerAbi,
     functionName: "removeLiquidity",
     args: [
@@ -374,6 +377,6 @@ export function approveCalldata(amount: bigint): Hex {
   return encodeFunctionData({
     abi: erc20Abi,
     functionName: "approve",
-    args: [ROUTER_ADDRESS, amount],
+    args: [routerAddr(), amount],
   });
 }

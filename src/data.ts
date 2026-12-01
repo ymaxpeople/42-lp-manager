@@ -7,14 +7,12 @@ import {
 } from "viem";
 import { erc20Abi, factoryAbi, lockerAbi, pairAbi } from "./abi";
 import {
-  FACTORY_ADDRESS,
+  getActiveNetwork,
   isNative42,
   isOfficialTowel,
   isOtherTowel,
-  LOCKER_ADDRESS,
-  TOKEN_42_ADDRESS,
-  TOWEL_ADDRESS,
-  TOWEL_OTHER_ADDRESS,
+  nativeSymbol,
+  type NetworkConfig,
 } from "./chain";
 import { batchEthCall } from "./rpc";
 import { shareOfReserve } from "./math";
@@ -110,23 +108,28 @@ function decodeString(data: Hex | null): string | null {
   }
 }
 
-export async function fetchAllPools(client: PublicClient): Promise<{
-  pools: Pool[];
-  tokens: Map<string, TokenInfo>;
-  blockNumber: bigint;
-}> {
-  const blockNumber = await client.getBlockNumber();
-  const lenData = await client.readContract({
-    address: FACTORY_ADDRESS,
-    abi: factoryAbi,
-    functionName: "allPairsLength",
-    blockNumber,
-  });
-  const length = Number(lenData);
-  if (!Number.isFinite(length) || length < 0) throw new Error("allPairsLength が不正です");
 
+const MAX_FACTORY_PAIRS = 5_000;
+const PAIR_PROBE_BATCH = 16;
+
+/** allPairs の連続した結果。null / 不正で打ち切る（allPairsLength が使えないときのフォールバック用）。 */
+export function takeConsecutivePairs(decoded: (Address | null)[]): Address[] {
+  const out: Address[] = [];
+  for (const a of decoded) {
+    if (!a) break;
+    out.push(a);
+  }
+  return out;
+}
+
+async function listPairsByLength(
+  client: PublicClient,
+  factory: Address,
+  length: number,
+  blockNumber: bigint,
+): Promise<Address[]> {
   const pairCalls = Array.from({ length }, (_, i) => ({
-    to: FACTORY_ADDRESS,
+    to: factory,
     data: encodeFunctionData({ abi: factoryAbi, functionName: "allPairs", args: [BigInt(i)] }),
   }));
   const pairRaw = await batchEthCall(client, pairCalls, blockNumber);
@@ -135,6 +138,62 @@ export async function fetchAllPools(client: PublicClient): Promise<{
     if (!a) throw new Error(`allPairs(${i}) の取得に失敗しました`);
     return a;
   });
+  return pairAddrs;
+}
+
+/** allPairs(i) を成功が続く限り順に読む。revert や空応答で打ち切る。 */
+export async function probeFactoryPairs(
+  client: PublicClient,
+  factory: Address,
+  blockNumber?: bigint,
+): Promise<Address[]> {
+  const out: Address[] = [];
+  for (let start = 0; start < MAX_FACTORY_PAIRS; start += PAIR_PROBE_BATCH) {
+    const n = Math.min(PAIR_PROBE_BATCH, MAX_FACTORY_PAIRS - start);
+    const calls = Array.from({ length: n }, (_, k) => ({
+      to: factory,
+      data: encodeFunctionData({ abi: factoryAbi, functionName: "allPairs", args: [BigInt(start + k)] }),
+    }));
+    const raw = await batchEthCall(client, calls, blockNumber);
+    const chunk = takeConsecutivePairs(raw.map(decodeAddr));
+    out.push(...chunk);
+    if (chunk.length < n) break;
+  }
+  return out;
+}
+
+/**
+ * Factory のペア一覧。allPairsLength が使えるときはそれを使い、
+ * revert するチェーン（テストネットで確認）では allPairs(i) の順次プローブにフォールバックする。
+ */
+export async function listFactoryPairs(
+  client: PublicClient,
+  factory: Address,
+  blockNumber: bigint,
+): Promise<Address[]> {
+  try {
+    const lenData = await client.readContract({
+      address: factory,
+      abi: factoryAbi,
+      functionName: "allPairsLength",
+      blockNumber,
+    });
+    const length = Number(lenData);
+    if (!Number.isFinite(length) || length < 0) throw new Error("allPairsLength が不正です");
+    return await listPairsByLength(client, factory, length, blockNumber);
+  } catch {
+    return probeFactoryPairs(client, factory, blockNumber);
+  }
+}
+
+export async function fetchAllPools(client: PublicClient): Promise<{
+  pools: Pool[];
+  tokens: Map<string, TokenInfo>;
+  blockNumber: bigint;
+}> {
+  const net = getActiveNetwork();
+  const blockNumber = await client.getBlockNumber();
+  const pairAddrs = await listFactoryPairs(client, net.factory, blockNumber);
 
   const fieldCalls = pairAddrs.flatMap((addr) => [
     { to: addr, data: encodeFunctionData({ abi: pairAbi, functionName: "token0" }) },
@@ -184,10 +243,10 @@ export async function fetchAllPools(client: PublicClient): Promise<{
     unique.set(p.token0.toLowerCase(), p.token0);
     unique.set(p.token1.toLowerCase(), p.token1);
   }
-  // 公式 TOWEL と同名別トークンはペアに無くてもメタデータを取る
-  unique.set(TOWEL_ADDRESS.toLowerCase(), TOWEL_ADDRESS);
-  unique.set(TOWEL_OTHER_ADDRESS.toLowerCase(), TOWEL_OTHER_ADDRESS);
-  unique.set(TOKEN_42_ADDRESS.toLowerCase(), TOKEN_42_ADDRESS);
+  // ネットワークに存在する既知トークンはペアに無くてもメタデータを取る
+  if (net.towelOfficial) unique.set(net.towelOfficial.toLowerCase(), net.towelOfficial);
+  if (net.towelOther) unique.set(net.towelOther.toLowerCase(), net.towelOther);
+  unique.set(net.token42.toLowerCase(), net.token42);
 
   const tokenAddrs = [...unique.values()];
   const tokenCalls = tokenAddrs.flatMap((addr) => [
@@ -223,10 +282,10 @@ function shortSym(addr: string): string {
   return addr.slice(0, 6);
 }
 
-export function displaySymbol(token: TokenInfo): string {
-  if (isNative42(token.address)) return "42";
-  if (isOfficialTowel(token.address)) return "TOWEL";
-  if (isOtherTowel(token.address)) return "TOWEL（別トークン）";
+export function displaySymbol(token: TokenInfo, net: NetworkConfig = getActiveNetwork()): string {
+  if (isNative42(token.address)) return nativeSymbol(net);
+  if (isOfficialTowel(token.address, net)) return "TOWEL";
+  if (isOtherTowel(token.address, net)) return "TOWEL（別トークン）";
   return token.symbol;
 }
 
@@ -266,8 +325,10 @@ export async function fetchLockedBatches(
   owner: Address,
   blockNumber?: bigint,
 ): Promise<LockedBatch[]> {
+  const locker = getActiveNetwork().locker;
+  if (!locker) return [];
   const ids = (await client.readContract({
-    address: LOCKER_ADDRESS,
+    address: locker,
     abi: lockerAbi,
     functionName: "activeBatchIdsOf",
     args: [owner],
@@ -276,7 +337,7 @@ export async function fetchLockedBatches(
 
   if (ids.length === 0) return [];
   const calls = ids.map((id) => ({
-    to: LOCKER_ADDRESS,
+    to: locker,
     data: encodeFunctionData({ abi: lockerAbi, functionName: "getBatch", args: [id] }),
   }));
   const raw = await batchEthCall(client, calls, blockNumber);

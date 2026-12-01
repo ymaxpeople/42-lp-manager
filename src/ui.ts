@@ -1,4 +1,4 @@
-import { explorerAddress } from "./chain";
+import { explorerAddress, isNative42 } from "./chain";
 import { escapeHtml, shortAddr } from "./format";
 import type { TokenInfo } from "./data";
 
@@ -34,7 +34,7 @@ export function initials(symbol: string): string {
 
 export function avatarHtml(token: Pick<TokenInfo, "address" | "symbol">, size: "sm" | "md" | "lg" = "md"): string {
   const { bg, fg } = palette(token.address);
-  const label = initials(token.symbol);
+  const label = isNative42(token.address) ? "42" : initials(token.symbol);
   return `<span class="avatar avatar-${size}" title="${escapeHtml(token.symbol)}" style="background:${bg};color:${fg}">${escapeHtml(label)}</span>`;
 }
 

@@ -104,6 +104,45 @@ a:hover { text-decoration: underline; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.badge-testnet {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: #e85d4c;
+  color: #fff8f6;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  vertical-align: 2px;
+}
+.net-switch {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+.net-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 0.75rem;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.net-btn:hover { color: var(--text); }
+.net-btn.on {
+  background: var(--surface-3);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
 .badge-unofficial {
   display: inline-flex;
   align-items: center;
@@ -748,7 +787,8 @@ tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
   .pool-table .tvl-cell { display: contents; }
   .swap-wrap { max-width: none; }
   .settings { grid-template-columns: 1fr; }
-  .wallet-box { width: 100%; justify-content: flex-end; }
+  .wallet-box { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .net-switch { order: -1; margin-right: auto; }
   .batch-table thead { display: none; }
   .batch-table, .batch-table tbody, .batch-table tr, .batch-table td { display: block; width: 100%; }
   .batch-table tr {

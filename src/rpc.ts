@@ -6,17 +6,18 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { infiniteDrive, RPC_URLS } from "./chain";
+import { getActiveNetwork, HTTP_FETCH_OPTIONS, type NetworkConfig } from "./chain";
 
-export function createReadonlyClient(): PublicClient {
+export function createReadonlyClient(net: NetworkConfig = getActiveNetwork()): PublicClient {
   return createPublicClient({
-    chain: infiniteDrive,
+    chain: net.viemChain,
     transport: fallback(
-      RPC_URLS.map((url) =>
+      net.rpcUrls.map((url) =>
         http(url, {
           batch: { batchSize: 32, wait: 20 },
           timeout: 30_000,
           retryCount: 2,
+          fetchOptions: HTTP_FETCH_OPTIONS,
         }),
       ),
       { rank: false },

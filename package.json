@@ -8,10 +8,11 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
-    "test": "vitest run tests/math.test.ts tests/tvl.test.ts",
-    "test:live": "vitest run tests/live-read.test.ts",
+    "test": "vitest run tests/math.test.ts tests/tvl.test.ts tests/network.test.ts",
+    "test:live": "vitest run tests/live-read.test.ts tests/live-testnet.test.ts",
     "test:fork": "tsx tests/fork-sim.ts",
-    "shot": "tsx scripts/screenshot.ts"
+    "shot": "tsx scripts/screenshot.ts",
+    "shot:testnet": "SHOT_DIR=/workspace/42-lp-manager-shots/v3 SHOT_NETWORK=testnet tsx scripts/screenshot.ts"
   },
   "engines": {
     "node": ">=20"

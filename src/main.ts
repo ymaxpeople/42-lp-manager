@@ -1,20 +1,17 @@
 import "./style.css";
 import type { Address, Hash, PublicClient, WalletClient } from "viem";
 import {
-  CHAIN_ID,
   DEFAULT_DEADLINE_MINUTES,
   DEFAULT_SLIPPAGE_BPS,
-  EXPLORER_URL,
-  FACTORY_ADDRESS,
-  LOCKER_ADDRESS,
   MIN_GAS_RESERVE_WEI,
-  ROUTER_ADDRESS,
-  TOKEN_42_ADDRESS,
-  TOWEL_ADDRESS,
-  TOWEL_OTHER_ADDRESS,
-  USDT_ADDRESS,
+  NETWORK_STORAGE_KEY,
   explorerTx,
+  getActiveNetwork,
   isNative42,
+  nativeSymbol,
+  parseNetworkId,
+  setActiveNetwork,
+  type NetworkId,
 } from "./chain";
 import {
   displaySymbol,
@@ -65,6 +62,7 @@ import {
   connectWallet,
   currentChainId,
   ensureChain,
+  walletClientFor,
   watchWallet,
   type EthereumProvider,
 } from "./wallet";
@@ -115,6 +113,27 @@ const state = {
   addAllowanceBusy: false,
 };
 
+
+function initNetworkFromEnv() {
+  let id: NetworkId | null = null;
+  try {
+    const q = new URLSearchParams(window.location.search).get("network");
+    id = parseNetworkId(q);
+  } catch {
+    /* ignore */
+  }
+  if (!id) {
+    try {
+      id = parseNetworkId(window.localStorage.getItem(NETWORK_STORAGE_KEY));
+    } catch {
+      /* ignore */
+    }
+  }
+  if (id) setActiveNetwork(id);
+}
+
+initNetworkFromEnv();
+
 function client(): PublicClient {
   if (!state.client) state.client = createReadonlyClient();
   return state.client;
@@ -148,7 +167,13 @@ function formatErr(err: unknown): string {
 }
 
 function refreshPrices() {
-  const { prices, usdPer42 } = buildUsdPrices(state.pools, USDT_ADDRESS, TOKEN_42_ADDRESS);
+  const net = getActiveNetwork();
+  if (!net.usdt) {
+    state.usdPrices = new Map();
+    state.usdPer42 = null;
+    return;
+  }
+  const { prices, usdPer42 } = buildUsdPrices(state.pools, net.usdt, net.token42);
   state.usdPrices = prices;
   state.usdPer42 = usdPer42;
 }
@@ -171,7 +196,10 @@ async function loadPools() {
     refreshPrices();
     state.status = `${pools.length} 件のペアを取得しました（ブロック ${blockNumber.toString()}）。`;
     if (!state.addPool) {
-      const preferred = pools.find((p) => pairLabel(p) === "FISH / 42") ?? pools.find((p) => !p.thin);
+      const preferred =
+        pools.find((p) => pairLabel(p) === "FISH / 42") ??
+        pools.find((p) => p.is42Pair && !p.thin) ??
+        pools.find((p) => !p.thin);
       if (preferred) state.addPool = preferred.address;
     }
   } catch (err) {
@@ -190,18 +218,17 @@ async function loadAccount(addr: Address, asWallet: boolean) {
   state.status = "残高とロックを読み込んでいます…";
   render();
   try {
+    const net = getActiveNetwork();
+    const known: Address[] = [net.token42];
+    if (net.towelOfficial) known.push(net.towelOfficial);
+    if (net.towelOther) known.push(net.towelOther);
     const block = await client().getBlockNumber();
     const [walletLps, locked, bals] = await Promise.all([
       fetchWalletLps(client(), state.pools, addr, block),
-      fetchLockedBatches(client(), state.pools, addr, block),
+      net.locker ? fetchLockedBatches(client(), state.pools, addr, block) : Promise.resolve([] as LockedBatch[]),
       fetchBalances(
         client(),
-        [
-          TOKEN_42_ADDRESS,
-          TOWEL_ADDRESS,
-          TOWEL_OTHER_ADDRESS,
-          ...state.pools.flatMap((p) => [p.token0, p.token1]),
-        ],
+        [...known, ...state.pools.flatMap((p) => [p.token0, p.token1])],
         addr,
         block,
       ),
@@ -214,7 +241,9 @@ async function loadAccount(addr: Address, asWallet: boolean) {
     if (asWallet) state.address = addr;
     else state.inspect = addr;
     const lockN = locked.length;
-    state.status = `ウォレット LP ${walletLps.length} 件、ロック中バッチ ${lockN} 件（ブロック ${block.toString()}）。`;
+    state.status = net.locker
+      ? `ウォレット LP ${walletLps.length} 件、ロック中バッチ ${lockN} 件（ブロック ${block.toString()}）。`
+      : `ウォレット LP ${walletLps.length} 件（ブロック ${block.toString()}）。ロッカーはこのネットワークでは未対応です。`;
     void refreshAddAllowances();
   } catch (err) {
     state.error = `アカウント情報の取得に失敗しました: ${formatErr(err)}`;
@@ -232,7 +261,7 @@ async function onConnect() {
     state.address = address;
     state.wallet = walletClient;
     state.provider = provider;
-    state.chainOk = (await currentChainId(provider)) === CHAIN_ID;
+    state.chainOk = (await currentChainId(provider)) === getActiveNetwork().chainId;
     watchWallet(provider, {
       accounts: (accs) => {
         if (!accs.length) {
@@ -245,7 +274,7 @@ async function onConnect() {
       },
       chain: () => {
         void (async () => {
-          if (state.provider) state.chainOk = (await currentChainId(state.provider)) === CHAIN_ID;
+          if (state.provider) state.chainOk = (await currentChainId(state.provider)) === getActiveNetwork().chainId;
           render();
         })();
       },
@@ -263,7 +292,7 @@ async function onSwitchChain() {
     await ensureChain(state.provider);
     state.chainOk = true;
     render();
-    toast("Infinite Drive に切り替えました", "ok");
+    toast(`${getActiveNetwork().chainName} に切り替えました`, "ok");
   } catch (err) {
     setError(formatErr(err));
   }
@@ -350,7 +379,7 @@ async function refreshAddAllowances() {
 
 async function prepareAdd(): Promise<AddPlan> {
   if (!state.address) throw new Error("先にウォレットを接続してください。");
-  if (!state.chainOk) throw new Error("チェーンを Infinite Drive に切り替えてください。");
+  if (!state.chainOk) throw new Error(`チェーンを ${getActiveNetwork().chainName} に切り替えてください。`);
   const pool = selectedAddPool();
   if (!pool) throw new Error("ペアを選択してください。");
   const amount0 = parseUnits(state.add0, pool.token0Info.decimals);
@@ -372,14 +401,14 @@ async function prepareAdd(): Promise<AddPlan> {
     slippageBps,
     deadline,
     allowances,
-    nativeBalance: spendable42(state.native, state.erc20.get(TOKEN_42_ADDRESS.toLowerCase())),
+    nativeBalance: spendable42(state.native, state.erc20.get(getActiveNetwork().token42.toLowerCase())),
     gasPrice,
   });
 }
 
 async function prepareRemove(): Promise<RemovePlan> {
   if (!state.address) throw new Error("先にウォレットを接続してください。");
-  if (!state.chainOk) throw new Error("チェーンを Infinite Drive に切り替えてください。");
+  if (!state.chainOk) throw new Error(`チェーンを ${getActiveNetwork().chainName} に切り替えてください。`);
   const held = selectedRemoveLp();
   if (!held) throw new Error("解除する LP を選択してください（ロック中は解除できません）。");
   const liquidity = lpAmountFromBps(held.balance, BigInt(state.removeBps));
@@ -566,23 +595,29 @@ function gotoTab(tab: Tab, pool?: string) {
 }
 
 function renderHeader(): string {
+  const net = getActiveNetwork();
   const connected = state.address
     ? `${addrChip(state.address, { size: 4 })}
-       <div class="pill ${state.chainOk ? "ok" : "bad"}">${state.chainOk ? "Infinite Drive" : "別チェーン"}</div>`
+       <div class="pill ${state.chainOk ? "ok" : "bad"}">${state.chainOk ? escapeHtml(net.chainName) : "別チェーン"}</div>`
     : `<div class="pill">未接続</div>`;
   const switchBtn = state.address && !state.chainOk
     ? `<button class="btn sm" data-act="switch">チェーンを切替</button>`
     : "";
+  const testBadge = net.id === "testnet" ? `<span class="badge-testnet" title="テストネット">TESTNET</span>` : "";
   return `
     <header class="top">
       <div class="brand">
         <div class="mark" aria-hidden="true">42</div>
         <div class="wordmark">
-          <h1>LP Manager <button type="button" class="badge-unofficial" data-act="goto-info">非公式</button></h1>
-          <p>Don't Panic Finance · Infinite Drive</p>
+          <h1>LP Manager ${testBadge}<button type="button" class="badge-unofficial" data-act="goto-info">非公式</button></h1>
+          <p>Don't Panic Finance · ${escapeHtml(net.chainName)}</p>
         </div>
       </div>
       <div class="wallet-box">
+        <div class="net-switch" role="group" aria-label="ネットワーク">
+          <button type="button" class="net-btn ${net.id === "mainnet" ? "on" : ""}" data-act="set-network" data-network="mainnet">メインネット</button>
+          <button type="button" class="net-btn ${net.id === "testnet" ? "on" : ""}" data-act="set-network" data-network="testnet">テストネット</button>
+        </div>
         ${connected}
         ${switchBtn}
         ${
@@ -593,7 +628,7 @@ function renderHeader(): string {
       </div>
     </header>
     <div class="notice-line">
-      <span>Don't Panic Finance の非公式ツールです。少額で試してください。</span>
+      <span>Don't Panic Finance の非公式ツールです。少額で試してください。${net.id === "testnet" ? " いまはテストネットです。" : ""}</span>
       <button type="button" class="linkish" data-act="goto-info" style="background:none;border:0;padding:0;color:var(--gold);cursor:pointer;font:inherit">くわしく・コントラクト</button>
     </div>
   `;
@@ -614,7 +649,7 @@ function renderTabs(): string {
 
 function tagsFor(p: Pool): string {
   return [
-    p.is42Pair ? '<span class="tag gold">42</span>' : "",
+    p.is42Pair ? `<span class="tag gold">${escapeHtml(nativeSymbol())}</span>` : "",
     p.thin ? '<span class="tag warn">薄い</span>' : "",
     p.involvesOfficialTowel ? '<span class="tag gold">公式TOWEL</span>' : "",
     p.involvesOtherTowel ? '<span class="tag danger">別TOWEL</span>' : "",
@@ -657,16 +692,17 @@ function lpCards(items: WalletLp[], locked: boolean): string {
 }
 
 function renderMine(): string {
+  const net = getActiveNetwork();
   const viewing = viewingAddr();
-  const towelOff = state.erc20.get(TOWEL_ADDRESS.toLowerCase()) ?? 0n;
-  const towelOther = state.erc20.get(TOWEL_OTHER_ADDRESS.toLowerCase()) ?? 0n;
+  const towelOff = net.towelOfficial ? (state.erc20.get(net.towelOfficial.toLowerCase()) ?? 0n) : null;
+  const towelOther = net.towelOther ? (state.erc20.get(net.towelOther.toLowerCase()) ?? 0n) : null;
   const lockedLps = groupLocked(state.locked);
   const bals = viewing
     ? `<div class="stats">
-        <div class="stat"><div class="k">42（ネイティブ）</div><div class="v">${formatUnits(state.native, 18, 4)}</div></div>
-        <div class="stat"><div class="k">公式 TOWEL</div><div class="v">${formatUnits(towelOff, 18, 4)}</div></div>
-        <div class="stat"><div class="k">同名別 TOWEL</div><div class="v">${formatUnits(towelOther, 18, 4)}</div></div>
-        <div class="stat"><div class="k">ロック中バッチ</div><div class="v">${state.locked.length}</div></div>
+        <div class="stat"><div class="k">${escapeHtml(nativeSymbol(net))}（ネイティブ）</div><div class="v">${formatUnits(state.native, 18, 4)}</div></div>
+        <div class="stat"><div class="k">公式 TOWEL</div><div class="v">${towelOff == null ? "未対応" : formatUnits(towelOff, 18, 4)}</div></div>
+        <div class="stat"><div class="k">同名別 TOWEL</div><div class="v">${towelOther == null ? "未対応" : formatUnits(towelOther, 18, 4)}</div></div>
+        <div class="stat"><div class="k">ロック中バッチ</div><div class="v">${net.locker ? String(state.locked.length) : "未対応"}</div></div>
       </div>`
     : "";
   return `
@@ -674,7 +710,7 @@ function renderMine(): string {
       <div class="panel-head">
         <div>
           <h2>アカウント</h2>
-          <p class="hint" style="margin:6px 0 0">接続しなくても、アドレスを指定して保有とロックを表示できます。</p>
+          <p class="hint" style="margin:6px 0 0">接続しなくても、アドレスを指定して保有${net.locker ? "とロック" : ""}を表示できます。</p>
         </div>
       </div>
       <div class="inspect-row">
@@ -692,13 +728,17 @@ function renderMine(): string {
       <div class="panel-head"><h2>ウォレット保有 LP <span class="hint">解除できます</span></h2></div>
       ${lpCards(state.walletLps, false)}
     </section>
-    <section class="panel" data-locked-panel="1">
+    <section class="panel" data-locked-panel="${net.locker ? "1" : "0"}">
       <div class="panel-head"><h2>ロック中の LP</h2></div>
-      <div class="lock-banner">
+      ${
+        net.locker
+          ? `<div class="lock-banner">
         ファームのロッカーに預けられており、<strong>unlock 時刻までこの画面から解除（removeLiquidity）はできません</strong>。ロッカーは explorer で unverified です。
-        <div class="locker-line">ロッカー ${addrChip(LOCKER_ADDRESS)}</div>
+        <div class="locker-line">ロッカー ${addrChip(net.locker)}</div>
       </div>
-      ${renderLocked(state.locked, lockedLps)}
+      ${renderLocked(state.locked, lockedLps)}`
+          : `<div class="empty"><h3>このネットワークでは未対応です</h3><p>congeladorErc20 ロッカーはテストネット上にありません。ロック中 LP の表示と解除制限の確認はメインネットで行ってください。</p></div>`
+      }
     </section>
   `;
 }
@@ -788,8 +828,8 @@ function renderPools(): string {
         </td>
         <td data-label="TVL（推定）" class="num">
           <div class="tvl-cell">
-            <div class="tvl">${formatUsdEstimate(tvl)}</div>
-            <span class="tvl-note">※推定</span>
+            <div class="tvl">${getActiveNetwork().usdt ? formatUsdEstimate(tvl) : "未対応"}</div>
+            ${getActiveNetwork().usdt ? '<span class="tvl-note">※推定</span>' : '<span class="tvl-note">USDT なし</span>'}
           </div>
         </td>
         <td data-label="リザーブ" class="reserves num">${escapeHtml(formatToken(p.reserve0, p.token0Info.decimals, displaySymbol(p.token0Info), 4))}<br>${escapeHtml(formatToken(p.reserve1, p.token1Info.decimals, displaySymbol(p.token1Info), 4))}</td>
@@ -811,19 +851,24 @@ function renderPools(): string {
       <div class="panel-head">
         <div>
           <h2>プール</h2>
-          <p class="hint" style="margin:6px 0 0">TVL は USDT / 42 リザーブからの推定です。</p>
+          <p class="hint" style="margin:6px 0 0">${getActiveNetwork().usdt ? "TVL は USDT / " + nativeSymbol() + " リザーブからの推定です。" : "このネットワークには USDT が無いため、TVL 推定は未対応です。"}</p>
         </div>
       </div>
       <div class="stats">
         <div class="stat"><div class="k">ペア数</div><div class="v">${state.pools.length}</div><div class="s">表示中 ${list.length}</div></div>
         <div class="stat"><div class="k">42 ペア</div><div class="v">${pairs42.length}</div></div>
-        <div class="stat"><div class="k">推定 TVL 合計</div><div class="v">${formatUsdEstimate(priced.length ? tvlSum : null)}</div><div class="s">※推定 · 価格の付いた ${priced.length} 件</div></div>
-        <div class="stat"><div class="k">42 の推定単価</div><div class="v">${state.usdPer42 == null ? "—" : "$" + state.usdPer42.toPrecision(3)}</div><div class="s">USDT/42 から ※推定</div></div>
+        <div class="stat"><div class="k">推定 TVL 合計</div><div class="v">${getActiveNetwork().usdt ? formatUsdEstimate(priced.length ? tvlSum : null) : "未対応"}</div><div class="s">${getActiveNetwork().usdt ? `※推定 · 価格の付いた ${priced.length} 件` : "USDT が無いため TVL は推定しません"}</div></div>
+        <div class="stat"><div class="k">${escapeHtml(nativeSymbol())} の推定単価</div><div class="v">${!getActiveNetwork().usdt ? "未対応" : state.usdPer42 == null ? "—" : "$" + state.usdPer42.toPrecision(3)}</div><div class="s">${getActiveNetwork().usdt ? "USDT ペアから ※推定" : "USDT はテストネットで未対応"}</div></div>
       </div>
       ${
         towelOfficial.length || towelOther.length
           ? `<div class="alert ${towelOther.length ? "danger" : "info"}">公式 TOWEL を含むペア: <strong>${towelOfficial.length}</strong> 件 ／ 同名の別 TOWEL を含むペア: <strong>${towelOther.length}</strong> 件。公式ラッパーは区別して表示します。</div>`
-          : `<p class="faint" style="margin:0 0 12px">公式 TOWEL（${shortAddr(TOWEL_ADDRESS, 4)}）を含むペアは、現在ありません。</p>`
+          : (() => {
+              const official = getActiveNetwork().towelOfficial;
+              return official
+                ? `<p class="faint" style="margin:0 0 12px">公式 TOWEL（${shortAddr(official, 4)}）を含むペアは、現在ありません。</p>`
+                : `<p class="faint" style="margin:0 0 12px">公式 TOWEL の識別はこのネットワークでは未対応です。</p>`;
+            })()
       }
       <div class="toolbar">
         <div class="search">${searchIcon()}<input id="pool-q" type="search" placeholder="シンボルやアドレスで検索" value="${escapeHtml(state.poolQuery)}" /></div>
@@ -891,7 +936,7 @@ function tokenRow(side: 0 | 1, pool: Pool | undefined): string {
   const value = side === 0 ? state.add0 : state.add1;
   const id = side === 0 ? "add0" : "add1";
   const bal = info && token && viewingAddr() ? formatUnits(tokenBalance(token), info.decimals, 6) : "—";
-  const gasNote = token && isNative42(token) ? "MAX はガス分（下限 0.02 42）を残します" : "";
+  const gasNote = token && isNative42(token) ? `MAX はガス分（下限 0.02 ${nativeSymbol()}）を残します` : "";
   return `
     <div class="token-row">
       <div class="token-row-top">
@@ -923,7 +968,7 @@ function renderAdd(): string {
         pool.thin
           ? `<div class="alert warn">このペアの流動性は非常に小さいです。初回に近い追加は価格を自分で決めることになり、資金を失う可能性があります。</div>`
           : "",
-        pool.involvesOfficialTowel ? `<div class="alert info">公式 TOWEL を含むペアです。42 の代わりにはなりません。</div>` : "",
+        pool.involvesOfficialTowel ? `<div class="alert info">公式 TOWEL を含むペアです。${escapeHtml(nativeSymbol())} の代わりにはなりません。</div>` : "",
         pool.involvesOtherTowel ? `<div class="alert danger">同名の別 TOWEL を含むペアです。公式ラッパーではありません。</div>` : "",
       ].join("")
     : "";
@@ -944,7 +989,7 @@ function renderAdd(): string {
             ${pairIconsHtml(pool.token0Info, pool.token1Info)}
             <strong>${escapeHtml(pairLabel(pool))}</strong>
             ${tagsFor(pool)}
-            <span>TVL ${formatUsdEstimate(tvl)} <span class="tvl-note" style="display:inline">※推定</span></span>
+            <span>TVL ${getActiveNetwork().usdt ? formatUsdEstimate(tvl) + ' <span class="tvl-note" style="display:inline">※推定</span>' : "未対応"}</span>
           </div>
           <p class="faint" style="margin:-4px 0 12px">リザーブ ${escapeHtml(formatToken(pool.reserve0, pool.token0Info.decimals, displaySymbol(pool.token0Info), 4))} ／ ${escapeHtml(formatToken(pool.reserve1, pool.token1Info.decimals, displaySymbol(pool.token1Info), 4))}</p>`
             : ""
@@ -963,7 +1008,7 @@ function renderAdd(): string {
           <div class="step-line"></div>
           <div class="step ${step2 && !need ? "on" : ""}"><i>2</i> 追加</div>
         </div>
-        <p class="faint" style="margin:0 0 12px">承認は必要額だけです。無制限 approve は使いません。42 ペアではガス分を残します。</p>
+        <p class="faint" style="margin:0 0 12px">承認は必要額だけです。無制限 approve は使いません。ネイティブ（${escapeHtml(nativeSymbol())}）ペアではガス分を残します。</p>
         <button class="btn primary block" data-act="${cta.act}" ${cta.disabled ? "disabled" : ""}>${escapeHtml(cta.label)}</button>
       </section>
     </div>
@@ -1052,7 +1097,7 @@ function renderConfirm(): string {
     body = `<p>${escapeHtml(c.symbol)} を Router に、必要額だけ承認します（無制限ではありません）。</p>
       <dl class="preview">
         <dt>トークン</dt><dd>${addrChip(c.token)}</dd>
-        <dt>spender</dt><dd>${addrChip(ROUTER_ADDRESS)}</dd>
+        <dt>spender</dt><dd>${addrChip(getActiveNetwork().router)}</dd>
         <dt>数量</dt><dd class="mono">${c.amount.toString()}</dd>
       </dl>`;
   } else if (c.kind === "add") {
@@ -1063,7 +1108,7 @@ function renderConfirm(): string {
         <dt>関数</dt><dd>${p.useEth ? "addLiquidityETH" : "addLiquidity"}</dd>
         <dt>投入</dt><dd>${escapeHtml(formatToken(p.amountA, p.pool.token0Info.decimals, displaySymbol(p.pool.token0Info)))} ／ ${escapeHtml(formatToken(p.amountB, p.pool.token1Info.decimals, displaySymbol(p.pool.token1Info)))}</dd>
         <dt>最低量</dt><dd>${escapeHtml(formatToken(p.amountAMin, p.pool.token0Info.decimals, displaySymbol(p.pool.token0Info)))} ／ ${escapeHtml(formatToken(p.amountBMin, p.pool.token1Info.decimals, displaySymbol(p.pool.token1Info)))}</dd>
-        <dt>Router</dt><dd>${addrChip(ROUTER_ADDRESS)}</dd>
+        <dt>Router</dt><dd>${addrChip(getActiveNetwork().router)}</dd>
         <dt>deadline</dt><dd>${p.deadline.toString()}（unix）</dd>
       </dl>`;
   } else {
@@ -1075,7 +1120,7 @@ function renderConfirm(): string {
         <dt>LP</dt><dd>${formatUnits(p.liquidity, 18, 8)}</dd>
         <dt>受取見込み</dt><dd>${escapeHtml(formatToken(p.amount0, p.pool.token0Info.decimals, displaySymbol(p.pool.token0Info)))} ／ ${escapeHtml(formatToken(p.amount1, p.pool.token1Info.decimals, displaySymbol(p.pool.token1Info)))}</dd>
         <dt>最低額</dt><dd>${escapeHtml(formatToken(p.amount0Min, p.pool.token0Info.decimals, displaySymbol(p.pool.token0Info)))} ／ ${escapeHtml(formatToken(p.amount1Min, p.pool.token1Info.decimals, displaySymbol(p.pool.token1Info)))}</dd>
-        <dt>Router</dt><dd>${addrChip(ROUTER_ADDRESS)}</dd>
+        <dt>Router</dt><dd>${addrChip(getActiveNetwork().router)}</dd>
       </dl>`;
   }
   return `<div class="modal-back" data-confirm="1"><div class="modal">
@@ -1089,36 +1134,55 @@ function renderConfirm(): string {
 }
 
 function renderInfo(): string {
-  const rows: [string, string, string?][] = [
-    ["Factory", FACTORY_ADDRESS, "Don't Panic / UniswapV2Factory"],
-    ["Router", ROUTER_ADDRESS, "UniswapV2Router02。承認の spender"],
-    ["42（ERC-20 表現）", TOKEN_42_ADDRESS, "ネイティブ 42 と同一残高として扱います"],
-    ["公式 TOWEL", TOWEL_ADDRESS, "WETH9 系ラッパー。42 ペアの片側ではありません"],
-    ["同名の別 TOWEL", TOWEL_OTHER_ADDRESS, "公式ではありません。混同しないでください"],
-    ["ロッカー congeladorErc20", LOCKER_ADDRESS, "unverified。ロック中 LP は解除不可"],
-    ["USDT（TVL 推定の基準）", USDT_ADDRESS, "このチェーンでは decimals 18"],
+  const net = getActiveNetwork();
+  const sym = nativeSymbol(net);
+  const rows: { lab: string; sub?: string; addr?: string; extra?: string }[] = [
+    { lab: "Factory", addr: net.factory, sub: net.id === "testnet" ? "UniswapV2Factory（テストネット。メインネットとは別アドレス）" : "Don't Panic / UniswapV2Factory" },
+    { lab: "Router", addr: net.router, sub: "UniswapV2Router02。承認の spender" },
+    { lab: `${sym}（ERC-20 表現）`, addr: net.token42, sub: `ネイティブ ${sym} と同一残高として扱います` },
   ];
+  if (net.towelOfficial) rows.push({ lab: "公式 TOWEL", addr: net.towelOfficial, sub: net.id === "testnet" ? "テストネット上に同アドレスの code があります。メインネット公式との同一性は未確認です。" : "WETH9 系ラッパー。ネイティブの代わりにはなりません" });
+  if (net.towelOther) rows.push({ lab: "同名の別 TOWEL", addr: net.towelOther, sub: "公式ではありません。混同しないでください" });
+  else if (net.id === "testnet") rows.push({ lab: "同名の別 TOWEL", sub: "このネットワークでは未対応（コントラクトがありません）" });
+  if (net.locker) rows.push({ lab: "ロッカー congeladorErc20", addr: net.locker, sub: "unverified。ロック中 LP は解除不可" });
+  else rows.push({ lab: "ロッカー congeladorErc20", sub: "このネットワークでは未対応（コントラクトがありません）" });
+  if (net.usdt) rows.push({ lab: "USDT（TVL 推定の基準）", addr: net.usdt, sub: "このチェーンでは decimals 18" });
+  else rows.push({ lab: "USDT（TVL 推定の基準）", sub: "このネットワークでは未対応。TVL は推定しません" });
+  const faucet = net.faucet
+    ? `<div class="info-row">
+          <div>
+            <div class="lab">${escapeHtml(net.faucet.label)}</div>
+            <div class="sub">${escapeHtml(net.faucet.note)}</div>
+          </div>
+          <a href="${escapeHtml(net.faucet.url)}" target="_blank" rel="noopener">${escapeHtml(net.faucet.url)}</a>
+        </div>`
+    : "";
   return `
     <section class="panel">
       <div class="panel-head"><div>
         <h2>このツールについて</h2>
-        <p class="hint" style="margin:6px 0 0">非公式です。コントラクトを新たにデプロイせず、既存の Don't Panic Router だけを使います。秘密鍵は扱いません。</p>
+        <p class="hint" style="margin:6px 0 0">非公式です。コントラクトを新たにデプロイせず、既存の Router だけを使います。秘密鍵は扱いません。いまのネットワークは ${escapeHtml(net.chainName)} です。</p>
       </div></div>
       <div class="info-list">
         ${rows
           .map(
-            ([lab, addr, sub]) => `<div class="info-row">
-          <div><div class="lab">${escapeHtml(lab)}</div>${sub ? `<div class="sub">${escapeHtml(sub)}</div>` : ""}</div>
-          ${addrChip(addr)}
+            (r) => `<div class="info-row">
+          <div><div class="lab">${escapeHtml(r.lab)}</div>${r.sub ? `<div class="sub">${escapeHtml(r.sub)}</div>` : ""}</div>
+          ${r.addr ? addrChip(r.addr) : `<span class="muted">未対応</span>`}
         </div>`,
           )
           .join("")}
         <div class="info-row">
-          <div><div class="lab">Explorer / チェーン</div><div class="sub">chainId ${CHAIN_ID}</div></div>
-          <a href="${EXPLORER_URL}" target="_blank" rel="noopener">${escapeHtml(EXPLORER_URL)}</a>
+          <div><div class="lab">Explorer / チェーン</div><div class="sub">chainId ${net.chainId}</div></div>
+          <a href="${net.explorerUrl}" target="_blank" rel="noopener">${escapeHtml(net.explorerUrl)}</a>
         </div>
+        ${faucet}
       </div>
-      <p class="muted" style="margin-top:16px">TVL は USDT=1 と USDT/42、およびそこから伝播した価格による目安で、公式な評価額ではありません。薄いプールは価格発見に使いません。</p>
+      <p class="muted" style="margin-top:16px">${
+        net.usdt
+          ? "TVL は USDT=1 と USDT / ネイティブ、およびそこから伝播した価格による目安で、公式な評価額ではありません。薄いプールは価格発見に使いません。"
+          : "このネットワークには TVL 推定の基準となる USDT が無いため、TVL は表示しません。"
+      }</p>
       <p class="muted">ライセンス MIT（Copyright ymaxpeople）。出典と免責は README を参照してください。</p>
     </section>
   `;
@@ -1132,7 +1196,7 @@ function renderFooter(): string {
     <div class="status ${state.error ? "error" : ""}" data-status="1">${escapeHtml(state.error || state.status)}</div>
     ${tx}
     <footer class="foot">
-      <span>MIT · Copyright ymaxpeople</span>
+      <span>MIT · Copyright ymaxpeople${getActiveNetwork().id === "testnet" ? " · TESTNET" : ""}</span>
       <button type="button" class="linkish" data-act="goto-info">コントラクトと免責</button>
       ${state.loadedAt ? `<span>最終読込 ${escapeHtml(state.loadedAt)}${state.blockNumber != null ? " · ブロック " + state.blockNumber.toString() : ""}</span>` : ""}
     </footer>
@@ -1154,7 +1218,7 @@ function render() {
             ? renderRemove()
             : renderInfo();
   appRoot().innerHTML = `
-    <div class="app" data-app-ready="${state.pools.length ? "1" : "0"}" data-locked-count="${state.locked.length}">
+    <div class="app" data-app-ready="${state.pools.length ? "1" : "0"}" data-locked-count="${state.locked.length}" data-network="${getActiveNetwork().id}">
       ${renderHeader()}
       ${renderTabs()}
       ${body}
@@ -1287,6 +1351,10 @@ function onClick(ev: Event) {
   const pool = btn.dataset.pool;
   if (act === "connect") void onConnect();
   else if (act === "switch") void onSwitchChain();
+  else if (act === "set-network") {
+    const id = parseNetworkId(btn.dataset.network);
+    if (id) void onSelectNetwork(id);
+  }
   else if (act === "reload-account") {
     const addr = viewingAddr();
     if (addr) void loadAccount(addr, !!state.address && addr.toLowerCase() === state.address.toLowerCase());
@@ -1304,8 +1372,60 @@ function onClick(ev: Event) {
   } else if (act === "confirm-ok") void confirmOk();
 }
 
+
+function persistNetwork(id: NetworkId) {
+  try {
+    window.localStorage.setItem(NETWORK_STORAGE_KEY, id);
+  } catch {
+    /* ignore */
+  }
+  try {
+    const u = new URL(window.location.href);
+    u.searchParams.set("network", id);
+    window.history.replaceState(null, "", u.pathname + u.search + u.hash);
+  } catch {
+    /* ignore */
+  }
+}
+
+async function onSelectNetwork(id: NetworkId) {
+  if (id === getActiveNetwork().id) return;
+  setActiveNetwork(id);
+  persistNetwork(id);
+  state.client = createReadonlyClient();
+  state.pools = [];
+  state.tokens = new Map();
+  state.walletLps = [];
+  state.locked = [];
+  state.addPool = "";
+  state.removePool = "";
+  state.add0 = "";
+  state.add1 = "";
+  state.addNeedsApprove = [];
+  state.confirm = null;
+  state.txHash = null;
+  state.usdPrices = new Map();
+  state.usdPer42 = null;
+  state.error = "";
+  state.status = "";
+  if (state.provider && state.address) {
+    try {
+      await ensureChain(state.provider);
+      state.wallet = walletClientFor(state.provider, state.address);
+      state.chainOk = (await currentChainId(state.provider)) === getActiveNetwork().chainId;
+    } catch (err) {
+      state.chainOk = false;
+      state.error = formatErr(err);
+    }
+  }
+  toast(`${getActiveNetwork().chainName} を表示します`, "info");
+  await loadPools();
+  const addr = viewingAddr();
+  if (addr) await loadAccount(addr, !!state.address && addr.toLowerCase() === state.address.toLowerCase());
+}
+
 appRoot().addEventListener("click", onClick);
 void loadPools().then(() => render());
 render();
 
-Object.assign(window, { __lp: { state, loadPools, loadAccount, findPool } });
+Object.assign(window, { __lp: { state, loadPools, loadAccount, findPool, getActiveNetwork, setActiveNetwork, onSelectNetwork } });

@@ -4,9 +4,14 @@ import { connect } from "node:net";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const OUT = process.env.SHOT_DIR ?? "/workspace/42-lp-manager-shots/v2";
+const NETWORK = process.env.SHOT_NETWORK === "testnet" ? "testnet" : "mainnet";
+const OUT =
+  process.env.SHOT_DIR ??
+  (NETWORK === "testnet" ? "/workspace/42-lp-manager-shots/v3" : "/workspace/42-lp-manager-shots/v2");
 const BASE = "/42-lp-manager/";
 const SAMPLE = "0xe1794313faaAeD9C5e038DF778224b3d8EDa96ed";
+const INITIAL_CHAIN = NETWORK === "testnet" ? "0x19183991" : "0x66c9a";
+const INITIAL_NET_VERSION = NETWORK === "testnet" ? "421018001" : "421018";
 
 function waitPort(port: number, timeoutMs = 20_000) {
   const start = Date.now();
@@ -27,17 +32,28 @@ function waitPort(port: number, timeoutMs = 20_000) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const MOCK_WALLET = `(addr) => {
+const MOCK_WALLET = `(addr, initialChainId, initialNetVersion) => {
   const accounts = [addr];
   const listeners = {};
+  let chainId = String(initialChainId || "0x66c9a");
+  let netVersion = String(initialNetVersion || "421018");
   window.ethereum = {
     isMetaMask: true,
     isConnected: () => true,
-    request: async ({ method }) => {
+    request: async ({ method, params }) => {
       if (method === "eth_requestAccounts" || method === "eth_accounts") return accounts;
-      if (method === "eth_chainId" || method === "eth_chainId".toLowerCase()) return "0x66c9a";
-      if (method === "net_version") return "421018";
-      if (method === "wallet_switchEthereumChain" || method === "wallet_addEthereumChain") return null;
+      if (method === "eth_chainId" || method === "eth_chainId".toLowerCase()) return chainId;
+      if (method === "net_version") return netVersion;
+      if (method === "wallet_switchEthereumChain") {
+        chainId = String(params?.[0]?.chainId || chainId);
+        netVersion = String(parseInt(chainId, 16));
+        return null;
+      }
+      if (method === "wallet_addEthereumChain") {
+        chainId = String(params?.[0]?.chainId || chainId);
+        netVersion = String(parseInt(chainId, 16));
+        return null;
+      }
       if (
         method === "eth_sendTransaction" ||
         method === "eth_sign" ||
@@ -68,12 +84,17 @@ async function main() {
   const preview = spawn("npm", ["run", "preview", "--", "--host", "127.0.0.1", "--port", "4173"], {
     cwd: ROOT,
     stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
   });
   const stop = () => {
     try {
-      preview.kill("SIGTERM");
+      if (preview.pid) process.kill(-preview.pid, "SIGTERM");
     } catch {
-      /* ignore */
+      try {
+        preview.kill("SIGTERM");
+      } catch {
+        /* ignore */
+      }
     }
   };
   process.on("exit", stop);
@@ -88,9 +109,10 @@ async function main() {
   });
 
   const page = await browser.newPage();
-  await page.evaluateOnNewDocument(new Function("addr", `return (${MOCK_WALLET})(addr)`), SAMPLE);
+  await page.evaluateOnNewDocument(new Function("addr", "chainId", "netVersion", `return (${MOCK_WALLET})(addr, chainId, netVersion)`), SAMPLE, INITIAL_CHAIN, INITIAL_NET_VERSION);
   await page.setViewport({ width: 1440, height: 1200, deviceScaleFactor: 1 });
-  await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  const startUrl = NETWORK === "testnet" ? `${origin}?network=testnet` : origin;
+  await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForFunction(
     () =>
       document.querySelector('[data-app-ready="1"]') != null ||
@@ -111,6 +133,24 @@ async function main() {
   await page.click('[data-tab="remove"]');
   await sleep(400);
   await page.screenshot({ path: path.join(OUT, "03-remove.png"), fullPage: false });
+
+  if (NETWORK === "testnet") {
+    await page.click('[data-tab="mine"]');
+    await sleep(400);
+    await page.screenshot({ path: path.join(OUT, "04-mine.png"), fullPage: false });
+    await page.click('[data-tab="info"]');
+    await sleep(400);
+    await page.screenshot({ path: path.join(OUT, "05-info.png"), fullPage: true });
+    await page.click('[data-tab="pools"]');
+    await sleep(300);
+    await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 });
+    await sleep(400);
+    await page.screenshot({ path: path.join(OUT, "06-mobile.png"), fullPage: false });
+    await browser.close();
+    stop();
+    console.log("wrote screenshots to", OUT);
+    return;
+  }
 
   // 未接続のまま参照アドレスでロック表示
   await page.click('[data-tab="mine"]');

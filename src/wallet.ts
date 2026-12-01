@@ -1,5 +1,5 @@
 import { createWalletClient, custom, type Address, type WalletClient } from "viem";
-import { CHAIN_ID, CHAIN_ID_HEX, infiniteDrive, WALLET_ADD_CHAIN_PARAMS } from "./chain";
+import { getActiveNetwork } from "./chain";
 
 export type EthereumProvider = {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -29,32 +29,37 @@ export async function connectWallet(): Promise<{
   const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
   if (!accounts?.length) throw new Error("アカウントが拒否されました。");
   await ensureChain(provider);
-  const walletClient = createWalletClient({
-    account: accounts[0] as Address,
-    chain: infiniteDrive,
-    transport: custom(provider),
-  });
+  const walletClient = walletClientFor(provider, accounts[0] as Address);
   return { address: accounts[0] as Address, walletClient, provider };
 }
 
+export function walletClientFor(provider: EthereumProvider, address: Address): WalletClient {
+  return createWalletClient({
+    account: address,
+    chain: getActiveNetwork().viemChain,
+    transport: custom(provider),
+  });
+}
+
 export async function ensureChain(provider: EthereumProvider): Promise<void> {
+  const net = getActiveNetwork();
   const chainId = (await provider.request({ method: "eth_chainId" })) as string;
-  if (Number.parseInt(chainId, 16) === CHAIN_ID) return;
+  if (Number.parseInt(chainId, 16) === net.chainId) return;
   try {
     await provider.request({
       method: "wallet_switchEthereumChain",
-      params: [{ chainId: CHAIN_ID_HEX }],
+      params: [{ chainId: net.chainIdHex }],
     });
   } catch (err: unknown) {
     const code = (err as { code?: number })?.code;
     if (code === 4902 || code === -32603) {
       await provider.request({
         method: "wallet_addEthereumChain",
-        params: [WALLET_ADD_CHAIN_PARAMS],
+        params: [net.walletAddChainParams],
       });
       return;
     }
-    throw new Error("Infinite Drive（chainId 421018）への切り替えに失敗しました。ウォレットでチェーンを追加してください。");
+    throw new Error(`${net.chainName}（chainId ${net.chainId}）への切り替えに失敗しました。ウォレットでチェーンを追加してください。`);
   }
 }
 
