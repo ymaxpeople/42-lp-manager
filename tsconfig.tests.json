@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
+  },
+  "include": ["tests", "scripts", "src/math.ts", "src/chain.ts", "src/abi.ts", "src/format.ts", "src/rpc.ts", "src/data.ts"]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "42-lp-manager",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Don't Panic Finance \u306e LP \u691c\u51fa\u30fb\u8ffd\u52a0\u30fb\u89e3\u9664\uff08Infinite Drive / 42 \u30c1\u30a7\u30fc\u30f3\u3001\u975e\u516c\u5f0f\uff09",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "vitest run tests/math.test.ts",
+    "test:live": "vitest run tests/live-read.test.ts",
+    "test:fork": "tsx tests/fork-sim.ts",
+    "shot": "tsx scripts/screenshot.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "viem": "^2.21.55"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8",
+    "puppeteer-core": "^23.11.1"
+  }
+}
