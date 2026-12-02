@@ -1,5 +1,7 @@
 # 42 LP Manager
 
+**公開サイト:** https://ymaxpeople.github.io/42-lp-manager/ （テストネット: https://ymaxpeople.github.io/42-lp-manager/?network=testnet ）
+
 Infinite Drive（通称 42 チェーン、EVM chainId `421018`）上の DEX **Don't Panic Finance** で、流動性（LP）の検出・追加・解除を行う非公式の静的 dApp です。
 
 新規コントラクトはデプロイしません。既存の Factory / Router だけを、接続したウォレットの署名で呼び出します。このサイトは秘密鍵を扱いません。
