@@ -197,6 +197,18 @@ export async function readAllowance(
   }) as Promise<bigint>;
 }
 
+function signerAccount(wallet: WalletClient, account: Address) {
+  const current = wallet.account;
+  if (current) {
+    const addr = (current.address ?? current) as Address;
+    if (String(addr).toLowerCase() !== account.toLowerCase()) {
+      throw new Error("wallet.account と指定アドレスが一致しません");
+    }
+    return current;
+  }
+  return account;
+}
+
 export async function sendApprove(
   wallet: WalletClient,
   token: Address,
@@ -204,7 +216,7 @@ export async function sendApprove(
   account: Address,
 ): Promise<Hash> {
   return wallet.writeContract({
-    account,
+    account: signerAccount(wallet, account),
     chain: wallet.chain,
     address: token,
     abi: erc20Abi,
@@ -220,7 +232,7 @@ export async function sendAdd(
 ): Promise<Hash> {
   if (plan.useEth && plan.token) {
     return wallet.writeContract({
-      account,
+      account: signerAccount(wallet, account),
       chain: wallet.chain,
       address: routerAddr(),
       abi: routerAbi,
@@ -230,7 +242,7 @@ export async function sendAdd(
     });
   }
   return wallet.writeContract({
-    account,
+    account: signerAccount(wallet, account),
     chain: wallet.chain,
     address: routerAddr(),
     abi: routerAbi,
@@ -264,7 +276,7 @@ export async function trySignLpPermit(
       args: [owner],
     })) as bigint;
     const signature = await wallet.signTypedData({
-      account: owner,
+      account: signerAccount(wallet, owner),
       domain: {
         name: LP_NAME,
         version: "1",
@@ -272,12 +284,14 @@ export async function trySignLpPermit(
         verifyingContract: pool.address,
       },
       types: {
+        // UniswapV2ERC20: keccak256("Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)")
+        // nonce が deadline より先。順序を逆にすると INVALID_SIGNATURE になる。
         Permit: [
           { name: "owner", type: "address" },
           { name: "spender", type: "address" },
           { name: "value", type: "uint256" },
-          { name: "deadline", type: "uint256" },
           { name: "nonce", type: "uint256" },
+          { name: "deadline", type: "uint256" },
         ],
       },
       primaryType: "Permit",
@@ -305,7 +319,7 @@ export async function sendRemove(
   if (plan.useEth && plan.token) {
     if (permit) {
       return wallet.writeContract({
-        account,
+        account: signerAccount(wallet, account),
         chain: wallet.chain,
         address: routerAddr(),
         abi: routerAbi,
@@ -325,7 +339,7 @@ export async function sendRemove(
       });
     }
     return wallet.writeContract({
-      account,
+      account: signerAccount(wallet, account),
       chain: wallet.chain,
       address: routerAddr(),
       abi: routerAbi,
@@ -335,7 +349,7 @@ export async function sendRemove(
   }
   if (permit) {
     return wallet.writeContract({
-      account,
+      account: signerAccount(wallet, account),
       chain: wallet.chain,
       address: routerAddr(),
       abi: routerAbi,
@@ -356,7 +370,7 @@ export async function sendRemove(
     });
   }
   return wallet.writeContract({
-    account,
+    account: signerAccount(wallet, account),
     chain: wallet.chain,
     address: routerAddr(),
     abi: routerAbi,
