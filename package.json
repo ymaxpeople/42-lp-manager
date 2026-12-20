@@ -18,7 +18,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "viem": "^2.21.55"
+    "viem": "^2.58.14"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
