@@ -24,8 +24,8 @@
     "@types/node": "^22.10.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "vite": "^6.0.5",
-    "vitest": "^2.1.8",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2",
     "puppeteer-core": "^23.11.1"
   }
 }
